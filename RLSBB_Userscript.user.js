@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RLSBB Prism
 // @namespace    https://chatgpt.local/rlsbb-clean-v11
-// @version      2.8.23
+// @version      2.8.24
 // @description  RLSBB media-card interface with artwork modes, quality filters, post lightbox, RapidGator/AllDebrid download buttons, protected.to helpers, homepage recommendations, infinite scroll, and a site-wide magnet-link helper.
 // @author       Personal
 // @match        https://rlsbb.in/*
@@ -32,8 +32,8 @@
 // @grant        GM_info
 // @grant        GM_setClipboard
 // @run-at       document-end
-// @downloadURL  https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.23
-// @updateURL    https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.23
+// @downloadURL  https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.24
+// @updateURL    https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.24
 // ==/UserScript==
 
 (function () {
@@ -234,7 +234,7 @@
   // form fields in injectSettingsDialog().
   const BACKUP_SETTING_KEYS = [
     'movieArtworkMode', 'tvArtworkMode', 'tmdbApiKey',
-    'allDebridKey', 'aria2Rpc', 'aria2Secret',
+    'allDebridKey',
     'localAria2Rpc', 'localAria2Secret', 'localAria2Dir'
   ];
 
@@ -256,8 +256,6 @@
   function getDownloadSettings() {
     return {
       allDebridKey: getSetting('allDebridKey', ''),
-      aria2Rpc: getSetting('aria2Rpc', 'http://192.168.0.200:6800/jsonrpc'),
-      aria2Secret: getSetting('aria2Secret', ''),
       // Separate local aria2 instance (runs on this PC, not the NAS) so magnet downloads can
       // land in a folder you pick, rather than the NAS pipeline's fixed 2SORT path.
       localAria2Rpc: getSetting('localAria2Rpc', 'http://127.0.0.1:6802/jsonrpc'),
@@ -388,7 +386,9 @@
     anchor.parentNode.insertBefore(panel, anchor);
 
     document.getElementById('rbb-rg-download').addEventListener('click', () => runRapidGatorDownload('browser'));
-    document.getElementById('rbb-rg-tonas').addEventListener('click', () => runRapidGatorDownload('aria2'));
+    document.getElementById('rbb-rg-tonas').addEventListener('click', event => {
+      if (event.isTrusted) runRapidGatorDownload('aria2');
+    });
     document.getElementById('rbb-rg-settings').addEventListener('click', openSettingsDialog);
   }
 
@@ -449,30 +449,9 @@
     button.classList.add('rbb-dl-busy');
     status.classList.remove('rbb-dl-error');
     if (progress) progress.classList.add('rbb-dl-progress-active');
-    const stopTicker = startElapsedTicker(status, 'Unlocking…');
-
     try {
-      const unlocked = await allDebridUnlock(location.href);
-      stopTicker();
-
-      // preserve the real file extension even if the user's chosen name doesn't include one
-      const finalName = /\.[a-z0-9]{2,4}$/i.test(chosenName)
-        ? chosenName
-        : chosenName + guessExtension(unlocked.filename);
-
-      const seconds = (unlocked.elapsedMs / 1000).toFixed(1);
-
-      if (mode === 'browser') {
-        await browserDownload(unlocked.link, finalName);
-        status.textContent = `Started ✓ ${seconds}s`;
-        status.title = 'Safe to close this tab now.';
-      } else {
-        await aria2AddUri(unlocked.link, finalName);
-        status.textContent = `Sent ✓ ${seconds}s`;
-        status.title = 'Safe to close this tab now.';
-      }
+      await sendNasThroughTray(location.href, chosenName, chosenName, status);
     } catch (error) {
-      stopTicker();
       logError('RapidGator page download failed:', error);
       status.textContent = error.code === 'LINK_DOWN' ? '❌ File removed from host' : (error.message || 'Failed');
       status.classList.add('rbb-dl-error');
@@ -482,11 +461,6 @@
       button.classList.remove('rbb-dl-busy');
       if (progress) progress.classList.remove('rbb-dl-progress-active');
     }
-  }
-
-  function guessExtension(filename) {
-    const match = /\.[a-z0-9]{2,4}$/i.exec(filename || '');
-    return match ? match[0] : '';
   }
 
   // ---- protected.to multi-part splitter page ("Ncrypt Application") ----
@@ -1250,7 +1224,7 @@
         <button type="button" class="rbb-dl-btn rbb-dl-browser" data-rg-url="${escAttr(primaryRgLink.href)}" data-rg-name="${escAttr(release.name)}" title="Unlock via AllDebrid, then download in your browser">
           <span class="rbb-dl-icon" aria-hidden="true">&#8595;</span><span class="rbb-dl-label">Download</span>
         </button>
-        <button type="button" class="rbb-dl-btn rbb-dl-aria2" data-rg-url="${escAttr(primaryRgLink.href)}" data-rg-name="${escAttr(release.name)}" title="Unlock via AllDebrid, then send to the NAS (aria2)">
+        <button type="button" class="rbb-dl-btn rbb-dl-aria2" data-rg-url="${escAttr(primaryRgLink.href)}" data-rg-name="${escAttr(release.name)}" title="Send this link to RLSBB Tray to unlock and queue on the NAS">
           <span class="rbb-dl-icon" aria-hidden="true">&#8677;</span><span class="rbb-dl-label">To NAS</span>
         </button>
       `;
@@ -2738,6 +2712,7 @@
   // was no way to tell "still working" apart from "silently stuck".
   const LOG_PREFIX = '[RLSBB Prism]';
   const LOCAL_HANDOFF_API = 'http://127.0.0.1:8771/api/local-download-jobs';
+  const NAS_HANDOFF_API = 'http://127.0.0.1:8771/api/nas-download-jobs';
   function log(...args) { console.log(LOG_PREFIX, ...args); }
   function logError(...args) { console.error(LOG_PREFIX, ...args); }
 
@@ -2834,57 +2809,64 @@
     });
   }
 
-  async function aria2AddUri(url, filename) {
-    const { aria2Rpc, aria2Secret } = getDownloadSettings();
-    if (!aria2Rpc) {
-      openSettingsDialog();
-      throw new Error('Add your aria2 RPC URL in Settings first.');
+  async function requestNasHandoff(method, path, payload) {
+    if (typeof GM_xmlhttpRequest !== 'function') {
+      throw new Error('To NAS needs the userscript manager’s local connection permission.');
     }
-
-    const params = [];
-    if (aria2Secret) params.push('token:' + aria2Secret);
-    params.push([url]);
-    params.push({ out: filename, 'remove-control-file': 'true' });
-
-    const body = JSON.stringify({
-      jsonrpc: '2.0',
-      id: 'rbb-' + Date.now(),
-      method: 'aria2.addUri',
-      params
-    });
-
-    log('aria2.addUri request:', filename, '->', aria2Rpc);
-
-    const response = await gmRequest({
-      method: 'POST',
-      url: aria2Rpc,
-      data: body,
-      headers: { 'Content-Type': 'application/json' },
-      timeout: 15000
-    });
-
-    log('aria2 responded:', response.status, response.responseText.slice(0, 300));
-
-    let json;
+    let reply;
     try {
-      json = JSON.parse(response.responseText);
+      reply = await gmRequest({
+        method,
+        url: NAS_HANDOFF_API + path,
+        data: payload === undefined ? undefined : JSON.stringify(payload),
+        headers: { 'Content-Type': 'application/json', 'X-RLSBB-Prism': 'nas-v1' },
+        timeout: 8000
+      });
     } catch {
-      logError('aria2 response was not valid JSON:', response.responseText.slice(0, 500));
-      throw new Error('aria2 returned an unreadable response.');
+      throw new Error(method === 'POST'
+        ? 'RLSBB Tray did not answer. Check that it is running, then check NAS aria2 before retrying.'
+        : 'Lost contact with RLSBB Tray. Check NAS aria2 before retrying.');
     }
+    if (method === 'POST' && reply.status === 404) throw new Error('Update RLSBB Tray to use To NAS.');
+    let data;
+    try { data = JSON.parse(reply.responseText); }
+    catch { throw new Error('RLSBB Tray returned an unreadable NAS handoff response.'); }
+    if (!data.ok) throw new Error(data.error || 'RLSBB Tray could not accept the NAS download.');
+    return data;
+  }
 
-    if (json.error) {
-      logError('aria2 rejected the job:', json.error);
-      throw new Error(json.error.message || 'aria2 rejected the job.');
+  async function sendNasThroughTray(url, releaseName, outputName, status) {
+    if (status) status.textContent = 'Sending to RLSBB Tray…';
+    const accepted = await requestNasHandoff('POST', '', { url, release_name: releaseName, output_name: outputName });
+    if (!/^[0-9a-f]{32}$/i.test(accepted.job_id || '')) {
+      throw new Error('RLSBB Tray did not return a NAS job ID. Check NAS aria2 before retrying.');
     }
-
-    log('aria2 queued job, gid:', json.result);
-    return json.result; // gid
+    if (status) {
+      status.textContent = 'Accepted by RLSBB Tray';
+      status.title = 'The tray is now handling this download.';
+    }
+    const deadline = Date.now() + 190000;
+    while (Date.now() < deadline) {
+      const job = await requestNasHandoff('GET', '/' + accepted.job_id);
+      if (job.state === 'failed') {
+        const error = new Error(job.message || 'RLSBB Tray could not queue this download.');
+        error.code = job.error_code;
+        throw error;
+      }
+      if (status) {
+        status.textContent = job.state === 'complete' ? 'Queued on NAS ✓' :
+          job.state === 'working' ? 'Tray is preparing download…' : 'Accepted by RLSBB Tray';
+        status.title = job.message || '';
+      }
+      if (job.state === 'complete') return;
+      await new Promise(resolve => setTimeout(resolve, 1500));
+    }
+    throw new Error('Still waiting for the tray to confirm the download. Check NAS aria2 before retrying.');
   }
 
   // Local aria2 (this PC, not the NAS) — used by the magnet-link helper so downloads can land
   // wherever the user chooses instead of the NAS pipeline's fixed 2SORT path. Same JSON-RPC
-  // shape as aria2AddUri() above, just a different endpoint/secret and an explicit `dir`.
+  // and an explicit folder on this PC.
   async function localAria2AddUri(url, filename, dir) {
     const { localAria2Rpc, localAria2Secret } = getDownloadSettings();
     if (!localAria2Rpc) {
@@ -3495,22 +3477,21 @@
     button.classList.add('rbb-dl-busy');
     if (status) status.classList.remove('rbb-dl-error');
     if (progress) progress.classList.add('rbb-dl-progress-active');
-    const stopTicker = status ? startElapsedTicker(status, 'Unlocking…') : null;
+    const stopTicker = status && mode === 'browser' ? startElapsedTicker(status, 'Unlocking…') : null;
 
     try {
+      if (mode === 'aria2') {
+        await sendNasThroughTray(rgUrl, releaseName, undefined, status);
+        return;
+      }
       const unlocked = await allDebridUnlock(rgUrl);
       if (stopTicker) stopTicker();
       const directUrl = unlocked.link;
       const filename = unlocked.filename || releaseName;
       const seconds = (unlocked.elapsedMs / 1000).toFixed(1);
 
-      if (mode === 'browser') {
-        await browserDownload(directUrl, filename);
-        if (status) { status.textContent = `Started ✓ ${seconds}s`; status.title = `Download started (unlocked in ${seconds}s) — safe to close this tab now.`; }
-      } else {
-        await aria2AddUri(directUrl, filename);
-        if (status) { status.textContent = `Sent ✓ ${seconds}s`; status.title = `Sent to aria2 (unlocked in ${seconds}s) — safe to close this tab now.`; }
-      }
+      await browserDownload(directUrl, filename);
+      if (status) { status.textContent = `Started ✓ ${seconds}s`; status.title = `Download started (unlocked in ${seconds}s) — safe to close this tab now.`; }
     } catch (error) {
       if (stopTicker) stopTicker();
       logError('Download button failed:', error);
@@ -3555,6 +3536,7 @@
 
       const button = event.target.closest('.rbb-dl-btn');
       if (!button) return;
+      if (button.classList.contains('rbb-dl-aria2') && !event.isTrusted) return;
 
       event.preventDefault();
       event.stopPropagation();
@@ -3718,14 +3700,9 @@
               <span>AllDebrid API key</span>
               <input type="password" name="allDebridKey" autocomplete="off" placeholder="from alldebrid.com/apikeys">
             </label>
-            <label class="rbb-settings-field">
-              <span>aria2 RPC URL</span>
-              <input type="text" name="aria2Rpc" autocomplete="off" placeholder="http://192.168.0.200:6800/jsonrpc">
-            </label>
-            <label class="rbb-settings-field">
-              <span>aria2 RPC secret (optional)</span>
-              <input type="password" name="aria2Secret" autocomplete="off" placeholder="leave blank if none">
-            </label>
+            <p class="rbb-description" style="max-width:none; margin-top:2px;">
+              To NAS uses the credentials already saved in RLSBB Tray.
+            </p>
             <p class="rbb-description" style="max-width:none; margin-top:2px;">
               Local aria2 (this PC) — used by the magnet-link helper below, so downloads land wherever you choose instead of the NAS's fixed folder.
             </p>
@@ -3785,8 +3762,6 @@
       setSetting('tvArtworkMode', fields.tvArtworkMode.value);
       setSetting('tmdbApiKey', fields.tmdbApiKey.value.trim());
       setSetting('allDebridKey', fields.allDebridKey.value.trim());
-      setSetting('aria2Rpc', fields.aria2Rpc.value.trim());
-      setSetting('aria2Secret', fields.aria2Secret.value.trim());
       setSetting('localAria2Rpc', fields.localAria2Rpc.value.trim());
       setSetting('localAria2Secret', fields.localAria2Secret.value.trim());
       setSetting('localAria2Dir', fields.localAria2Dir.value.trim());
@@ -3833,8 +3808,6 @@
     fields.tvArtworkMode.value = artworkSettings.tvArtworkMode;
     fields.tmdbApiKey.value = artworkSettings.tmdbApiKey;
     fields.allDebridKey.value = settings.allDebridKey;
-    fields.aria2Rpc.value = settings.aria2Rpc;
-    fields.aria2Secret.value = settings.aria2Secret;
     fields.localAria2Rpc.value = settings.localAria2Rpc;
     fields.localAria2Secret.value = settings.localAria2Secret;
     fields.localAria2Dir.value = settings.localAria2Dir;
