@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RLSBB Prism
 // @namespace    https://chatgpt.local/rlsbb-clean-v11
-// @version      2.8.24
+// @version      2.8.25
 // @description  RLSBB media-card interface with artwork modes, quality filters, post lightbox, RapidGator/AllDebrid download buttons, protected.to helpers, homepage recommendations, infinite scroll, and a site-wide magnet-link helper.
 // @author       Personal
 // @match        https://rlsbb.in/*
@@ -32,8 +32,8 @@
 // @grant        GM_info
 // @grant        GM_setClipboard
 // @run-at       document-end
-// @downloadURL  https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.24
-// @updateURL    https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.24
+// @downloadURL  https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.25
+// @updateURL    https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.25
 // ==/UserScript==
 
 (function () {
@@ -77,7 +77,8 @@
     tv: 'https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/assets/placeholders/tv.png'
   };
   const isPostPage = location.hostname.startsWith('post.') || document.body.classList.contains('single-post');
-  const isSearchPage = location.hostname.startsWith('search.');
+  const isSearchPage = !isPostPage && (location.hostname.startsWith('search.') ||
+    new URLSearchParams(location.search).has('s') || document.body.classList.contains('search'));
   // Recommended posters only make sense on the true homepage/archive browse view
   const showRecommended = !isPostPage && !isSearchPage;
   const seenIds = new Set();
@@ -86,6 +87,7 @@
   let isLoading = false;
   let rssDateMapPromise = null;
   const state = loadState();
+  if (isSearchPage) Object.assign(state, unfilteredSearch());
 
   // ---- in-flight download-op tracking ----
   // AllDebrid unlock (and, worse, magnet caching, which can poll for up to 10 minutes) only
@@ -168,7 +170,24 @@
     }
   }
 
+  function unfilteredSearch() {
+    return {
+      q: '',
+      categoryFilter: '',
+      hideSupport: false,
+      hideApps: false,
+      hideLowQualityMovies: false,
+      hideTv: false,
+      hideGames: false,
+      hideMagazines: false,
+      rgOnly: false,
+      versionFilters: defaultState().versionFilters
+    };
+  }
+
   function saveState() {
+    // A search starts with the site's results. Its filters are local to that search.
+    if (isSearchPage) return;
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   }
 
@@ -598,6 +617,12 @@
         ${showRecommended ? '<aside class="rbb-side" data-side></aside>' : ''}
       </div>
 
+      ${isSearchPage ? `
+        <div class="rbb-loader" data-search-filter-empty hidden>
+          <span role="status">Filters hid all loaded results.</span>
+          <button class="rbb-toggle" type="button" data-clear-search-filters>Clear filters</button>
+        </div>
+      ` : ''}
       <div class="rbb-loader" data-loader hidden>Loading more…</div>
     `;
   }
@@ -2389,6 +2414,17 @@
       applyFiltersAndSort();
     });
 
+    app.querySelector('[data-clear-search-filters]')?.addEventListener('click', () => {
+      Object.assign(state, unfilteredSearch());
+      app.querySelectorAll('[data-filter]').forEach(input => {
+        const key = input.dataset.filter;
+        if (input.type === 'checkbox') input.checked = state[key];
+        else if (key === 'q') input.value = state.q;
+      });
+      app.querySelectorAll('[data-version-filter]').forEach(input => { input.checked = false; });
+      applyFiltersAndSort();
+    });
+
     app.querySelector('.rbb-menu')?.addEventListener('toggle', event => {
       state.categoriesOpen = event.currentTarget.open;
       saveState();
@@ -2401,8 +2437,10 @@
     if ((card.dataset.mediaKind || '') !== 'movie') return false;
 
     const title = card.dataset.title || '';
-    if (/\b(?:720p|480p|360p)\b/.test(title)) return true;
-    if (/\b(?:1080p|2160p|4320p|4k|8k|uhd)\b/.test(title)) return false;
+    const releases = card.__rbbData?.releases || [];
+    const qualityText = [title, ...releases.map(release => `${release.name} ${release.primaryQuality}`)].join(' ');
+    if (/\b(?:1080p|2160p|4320p|4k|8k|uhd)\b/i.test(qualityText)) return false;
+    if (/\b(?:720p|480p|360p)\b/i.test(qualityText)) return true;
 
     // Plain BDRip/DVDRip/x264 movie posts with no resolution marker are usually the duplicate
     // low-quality entries sitting beside the 1080p/4K post for the same title.
@@ -2501,6 +2539,9 @@
 
       card.hidden = hideCard;
     });
+
+    const searchEmpty = document.querySelector('#rbb-clean [data-search-filter-empty]');
+    if (searchEmpty) searchEmpty.hidden = !cards.length || cards.some(card => !card.hidden);
 
     if (isPostPage) return;
 
