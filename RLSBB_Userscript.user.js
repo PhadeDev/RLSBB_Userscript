@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RLSBB Prism
 // @namespace    https://chatgpt.local/rlsbb-clean-v11
-// @version      2.8.25
+// @version      2.8.26
 // @description  RLSBB media-card interface with artwork modes, quality filters, post lightbox, RapidGator/AllDebrid download buttons, protected.to helpers, homepage recommendations, infinite scroll, and a site-wide magnet-link helper.
 // @author       Personal
 // @match        https://rlsbb.in/*
@@ -32,8 +32,8 @@
 // @grant        GM_info
 // @grant        GM_setClipboard
 // @run-at       document-end
-// @downloadURL  https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.25
-// @updateURL    https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.25
+// @downloadURL  https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.26
+// @updateURL    https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.26
 // ==/UserScript==
 
 (function () {
@@ -107,24 +107,6 @@
       event.returnValue = '';
     }
   });
-
-  // Ticks a status element every second with a live elapsed-seconds count instead of a single
-  // static "Unlocking..." label that never changes -- the actual complaint being answered here
-  // is "I can't tell if this is frozen or just slow." Returns a stop function.
-  function startElapsedTicker(statusEl, prefix) {
-    const startedAt = Date.now();
-    const tick = () => {
-      if (!statusEl) return;
-      const secs = Math.floor((Date.now() - startedAt) / 1000);
-      statusEl.textContent = `${prefix} ${secs}s`;
-      statusEl.title = secs < 8
-        ? 'Unlocking via AllDebrid -- keep this tab open until it says Started/Sent.'
-        : 'Some hosts take 30s+ to unlock via AllDebrid. Keep this tab open -- check the console (F12) for live progress.';
-    };
-    tick();
-    const intervalId = setInterval(tick, 1000);
-    return () => clearInterval(intervalId);
-  }
 
   function defaultState() {
     return {
@@ -388,98 +370,19 @@
           <input type="text" id="rbb-rg-filename" value="${escAttr(suggestedName || rawFilename)}">
         </label>
         <div class="rbb-settings-actions" style="justify-content:flex-start; gap:10px; margin-top:10px;">
-          <button type="button" class="rbb-dl-btn rbb-dl-browser" id="rbb-rg-download" style="width:auto; flex-direction:row; padding:8px 14px;">
-            <span class="rbb-dl-icon" aria-hidden="true">&#8595;</span><span class="rbb-dl-label">Local aria2</span>
-          </button>
-          <button type="button" class="rbb-dl-btn rbb-dl-aria2" id="rbb-rg-tonas" style="width:auto; flex-direction:row; padding:8px 14px;">
-            <span class="rbb-dl-icon" aria-hidden="true">&#8677;</span><span class="rbb-dl-label">To NAS</span>
-          </button>
+          ${downloadDestinationMenu(location.href, suggestedName || rawFilename)}
           <button type="button" class="rbb-settings-btn" id="rbb-rg-settings" title="Download settings (AllDebrid + aria2)" style="height:auto; padding:6px 10px; font-size:14px;">&#9881;</button>
         </div>
-        <span class="rbb-dl-status" id="rbb-rg-status" style="display:block; text-align:left; margin-top:8px;"></span>
-        <span class="rbb-dl-progress" id="rbb-rg-progress" style="max-width:260px;"></span>
+        <span class="rbb-dl-status" data-dl-status role="status" style="display:block; text-align:left; margin-top:8px;"></span>
+        <span class="rbb-dl-progress" data-dl-progress style="max-width:260px;"></span>
       </div>
     `);
 
     const anchor = document.querySelector('.file-descr') || document.body.firstElementChild;
     anchor.parentNode.insertBefore(panel, anchor);
 
-    document.getElementById('rbb-rg-download').addEventListener('click', () => runRapidGatorDownload('browser'));
-    document.getElementById('rbb-rg-tonas').addEventListener('click', event => {
-      if (event.isTrusted) runRapidGatorDownload('aria2');
-    });
+    bindDownloadButtons();
     document.getElementById('rbb-rg-settings').addEventListener('click', openSettingsDialog);
-  }
-
-  async function runRapidGatorDownload(mode) {
-    const input = document.getElementById('rbb-rg-filename');
-    const button = document.getElementById(mode === 'aria2' ? 'rbb-rg-tonas' : 'rbb-rg-download');
-    const status = document.getElementById('rbb-rg-status');
-    const progress = document.getElementById('rbb-rg-progress');
-    const chosenName = (input.value || '').trim() || 'download';
-
-    if (mode === 'browser') {
-      const { localAria2Dir } = getDownloadSettings();
-      status.textContent = 'Opening Windows folder picker...';
-      let destDir;
-      try {
-        destDir = await chooseLocalDownloadFolder(localAria2Dir);
-      } catch (error) {
-        status.textContent = error.message || 'Could not open folder picker';
-        status.classList.add('rbb-dl-error');
-        return;
-      }
-      if (!destDir) { status.textContent = ''; return; }
-
-      beginDownloadOp();
-      button.disabled = true;
-      button.classList.add('rbb-dl-busy');
-      status.classList.remove('rbb-dl-error');
-      status.textContent = 'Sending job to tray…';
-      status.title = 'The tray will own the AllDebrid unlock and local aria2 queue after this job is accepted.';
-      if (progress) progress.classList.add('rbb-dl-progress-active');
-
-      try {
-        const accepted = await submitLocalHandoffJob({
-          kind: 'link',
-          url: location.href,
-          suggestedName: chosenName,
-          downloadDir: destDir
-        });
-        status.textContent = `Sent to tray ✓ job ${accepted.job_id}`;
-        status.title = `Tray log: ${accepted.log || ''}`;
-        setSetting('localAria2Dir', destDir);
-        showLocalHandoffProgress(accepted, status);
-      } catch (error) {
-        logError('RapidGator tray handoff failed:', error);
-        status.textContent = error.message || 'Tray handoff failed';
-        status.classList.add('rbb-dl-error');
-      } finally {
-        endDownloadOp();
-        button.disabled = false;
-        button.classList.remove('rbb-dl-busy');
-        if (progress) progress.classList.remove('rbb-dl-progress-active');
-      }
-      return;
-    }
-
-    beginDownloadOp();
-    button.disabled = true;
-    button.classList.add('rbb-dl-busy');
-    status.classList.remove('rbb-dl-error');
-    if (progress) progress.classList.add('rbb-dl-progress-active');
-    try {
-      await sendNasThroughTray(location.href, chosenName, chosenName, status);
-    } catch (error) {
-      logError('RapidGator page download failed:', error);
-      status.textContent = error.code === 'LINK_DOWN' ? '❌ File removed from host' : (error.message || 'Failed');
-      status.classList.add('rbb-dl-error');
-    } finally {
-      endDownloadOp();
-      button.disabled = false;
-      button.classList.remove('rbb-dl-busy');
-      if (progress) progress.classList.remove('rbb-dl-progress-active');
-    }
   }
 
   // ---- protected.to multi-part splitter page ("Ncrypt Application") ----
@@ -1205,7 +1108,7 @@
         // NFO/screenshot extras) behave normally. Everything else — including the image and
         // title <a> tags, which have real hrefs to the post — should open the lightbox instead
         // of navigating away.
-        if (event.target.closest('summary, button, .rbb-mini-extra, .rbb-dl-protected')) {
+        if (event.target.closest('summary, button, .rbb-download-choice, .rbb-mini-extra, .rbb-dl-protected')) {
           return;
         }
 
@@ -1217,6 +1120,20 @@
     }
 
     grid.appendChild(card);
+  }
+
+  function downloadDestinationMenu(url, releaseName) {
+    return `
+      <details class="rbb-download-choice" data-rg-url="${escAttr(url)}" data-rg-name="${escAttr(releaseName)}">
+        <summary class="rbb-dl-btn rbb-dl-aria2">
+          <span class="rbb-dl-label">Download</span><span aria-hidden="true">&#9662;</span>
+        </summary>
+        <div class="rbb-download-options">
+          <button type="button" class="rbb-dl-btn rbb-dl-aria2" data-download-destination="nas" title="Queue on NAS aria2 for FileBot import">To NAS</button>
+          <button type="button" class="rbb-dl-btn rbb-dl-browser" data-download-destination="local" title="Download with local aria2 into Windows Downloads">Local · Downloads</button>
+        </div>
+      </details>
+    `;
   }
 
   function makeReleaseRow(release, isBest, detailMode = false) {
@@ -1245,14 +1162,7 @@
         </a>
       `;
     } else {
-      downloadButtons = `
-        <button type="button" class="rbb-dl-btn rbb-dl-browser" data-rg-url="${escAttr(primaryRgLink.href)}" data-rg-name="${escAttr(release.name)}" title="Unlock via AllDebrid, then download in your browser">
-          <span class="rbb-dl-icon" aria-hidden="true">&#8595;</span><span class="rbb-dl-label">Download</span>
-        </button>
-        <button type="button" class="rbb-dl-btn rbb-dl-aria2" data-rg-url="${escAttr(primaryRgLink.href)}" data-rg-name="${escAttr(release.name)}" title="Send this link to RLSBB Tray to unlock and queue on the NAS">
-          <span class="rbb-dl-icon" aria-hidden="true">&#8677;</span><span class="rbb-dl-label">To NAS</span>
-        </button>
-      `;
+      downloadButtons = downloadDestinationMenu(primaryRgLink.href, release.name);
     }
 
     // Feed cards only have room for a couple of icons; the detail view (post page/lightbox)
@@ -1295,7 +1205,7 @@
         <div class="rbb-release-actions">
           <div class="rbb-release-rg">${downloadButtons}</div>
           ${extras ? `<div class="rbb-release-extras">${extras}</div>` : ''}
-          <span class="rbb-dl-status" data-dl-status></span>
+          <span class="rbb-dl-status" data-dl-status role="status"></span>
           <span class="rbb-dl-progress" data-dl-progress></span>
         </div>
       </div>
@@ -2753,7 +2663,10 @@
   // was no way to tell "still working" apart from "silently stuck".
   const LOG_PREFIX = '[RLSBB Prism]';
   const LOCAL_HANDOFF_API = 'http://127.0.0.1:8771/api/local-download-jobs';
-  const NAS_HANDOFF_API = 'http://127.0.0.1:8771/api/nas-download-jobs';
+  const PRISM_DOWNLOAD_APIS = {
+    nas: 'http://127.0.0.1:8771/api/nas-download-jobs',
+    local: 'http://127.0.0.1:8771/api/windows-download-jobs'
+  };
   function log(...args) { console.log(LOG_PREFIX, ...args); }
   function logError(...args) { console.error(LOG_PREFIX, ...args); }
 
@@ -2850,37 +2763,37 @@
     });
   }
 
-  async function requestNasHandoff(method, path, payload) {
+  async function requestPrismHandoff(destination, method, path, payload) {
     if (typeof GM_xmlhttpRequest !== 'function') {
-      throw new Error('To NAS needs the userscript manager’s local connection permission.');
+      throw new Error('Downloads need the userscript manager’s local connection permission.');
     }
     let reply;
     try {
       reply = await gmRequest({
         method,
-        url: NAS_HANDOFF_API + path,
+        url: PRISM_DOWNLOAD_APIS[destination] + path,
         data: payload === undefined ? undefined : JSON.stringify(payload),
-        headers: { 'Content-Type': 'application/json', 'X-RLSBB-Prism': 'nas-v1' },
+        headers: { 'Content-Type': 'application/json', 'X-RLSBB-Prism': destination + '-v1' },
         timeout: 8000
       });
     } catch {
       throw new Error(method === 'POST'
-        ? 'RLSBB Tray did not answer. Check that it is running, then check NAS aria2 before retrying.'
-        : 'Lost contact with RLSBB Tray. Check NAS aria2 before retrying.');
+        ? 'RLSBB Tray did not answer. Check that it is running and that the userscript manager allows the local connection.'
+        : 'Lost contact with RLSBB Tray. Check the selected aria2 queue before retrying.');
     }
-    if (method === 'POST' && reply.status === 404) throw new Error('Update RLSBB Tray to use To NAS.');
+    if (method === 'POST' && reply.status === 404) throw new Error('Update RLSBB Tray to use this download option.');
     let data;
     try { data = JSON.parse(reply.responseText); }
     catch { throw new Error('RLSBB Tray returned an unreadable NAS handoff response.'); }
-    if (!data.ok) throw new Error(data.error || 'RLSBB Tray could not accept the NAS download.');
+    if (!data.ok) throw new Error(data.error || 'RLSBB Tray could not accept the download.');
     return data;
   }
 
-  async function sendNasThroughTray(url, releaseName, outputName, status) {
+  async function sendDownloadThroughTray(destination, url, releaseName, outputName, status) {
     if (status) status.textContent = 'Sending to RLSBB Tray…';
-    const accepted = await requestNasHandoff('POST', '', { url, release_name: releaseName, output_name: outputName });
+    const accepted = await requestPrismHandoff(destination, 'POST', '', { url, release_name: releaseName, output_name: outputName });
     if (!/^[0-9a-f]{32}$/i.test(accepted.job_id || '')) {
-      throw new Error('RLSBB Tray did not return a NAS job ID. Check NAS aria2 before retrying.');
+      throw new Error('RLSBB Tray did not return a job ID. Check the selected aria2 queue before retrying.');
     }
     if (status) {
       status.textContent = 'Accepted by RLSBB Tray';
@@ -2888,21 +2801,21 @@
     }
     const deadline = Date.now() + 190000;
     while (Date.now() < deadline) {
-      const job = await requestNasHandoff('GET', '/' + accepted.job_id);
+      const job = await requestPrismHandoff(destination, 'GET', '/' + accepted.job_id);
       if (job.state === 'failed') {
         const error = new Error(job.message || 'RLSBB Tray could not queue this download.');
         error.code = job.error_code;
         throw error;
       }
       if (status) {
-        status.textContent = job.state === 'complete' ? 'Queued on NAS ✓' :
+        status.textContent = job.state === 'complete' ? (destination === 'local' ? 'Queued in Downloads ✓' : 'Queued on NAS ✓') :
           job.state === 'working' ? 'Tray is preparing download…' : 'Accepted by RLSBB Tray';
         status.title = job.message || '';
       }
       if (job.state === 'complete') return;
       await new Promise(resolve => setTimeout(resolve, 1500));
     }
-    throw new Error('Still waiting for the tray to confirm the download. Check NAS aria2 before retrying.');
+    throw new Error('Still waiting for the tray to confirm the download. Check the selected aria2 queue before retrying.');
   }
 
   // Local aria2 (this PC, not the NAS) — used by the magnet-link helper so downloads can land
@@ -3506,35 +3419,24 @@
   }
 
   async function handleDownloadButtonClick(button) {
-    const rgUrl = button.dataset.rgUrl;
-    const releaseName = button.dataset.rgName || 'download';
-    const mode = button.classList.contains('rbb-dl-aria2') ? 'aria2' : 'browser';
-    const actions = button.closest('.rbb-release-actions');
+    const destination = button.dataset.downloadDestination;
+    const menu = button.closest('.rbb-download-choice');
+    if (!menu || (destination !== 'nas' && destination !== 'local')) return;
+    const actions = button.closest('.rbb-release-actions, #rbb-rg-panel');
     const status = actions?.querySelector('[data-dl-status]');
     const progress = actions?.querySelector('[data-dl-progress]');
+    const outputName = actions?.querySelector('#rbb-rg-filename')?.value.trim() || undefined;
+    const choices = [...menu.querySelectorAll('button[data-download-destination]')];
 
     beginDownloadOp();
-    button.disabled = true;
-    button.classList.add('rbb-dl-busy');
+    menu.open = false;
+    choices.forEach(choice => { choice.disabled = true; });
     if (status) status.classList.remove('rbb-dl-error');
     if (progress) progress.classList.add('rbb-dl-progress-active');
-    const stopTicker = status && mode === 'browser' ? startElapsedTicker(status, 'Unlocking…') : null;
 
     try {
-      if (mode === 'aria2') {
-        await sendNasThroughTray(rgUrl, releaseName, undefined, status);
-        return;
-      }
-      const unlocked = await allDebridUnlock(rgUrl);
-      if (stopTicker) stopTicker();
-      const directUrl = unlocked.link;
-      const filename = unlocked.filename || releaseName;
-      const seconds = (unlocked.elapsedMs / 1000).toFixed(1);
-
-      await browserDownload(directUrl, filename);
-      if (status) { status.textContent = `Started ✓ ${seconds}s`; status.title = `Download started (unlocked in ${seconds}s) — safe to close this tab now.`; }
+      await sendDownloadThroughTray(destination, menu.dataset.rgUrl, menu.dataset.rgName, outputName, status);
     } catch (error) {
-      if (stopTicker) stopTicker();
       logError('Download button failed:', error);
 
       // LINK_DOWN means AllDebrid confirmed the file no longer exists on the hoster at all —
@@ -3542,23 +3444,18 @@
       // banner instead of a small line of red text easy to overlook.
       if (error.code === 'LINK_DOWN') {
         markReleaseRowDead(button);
-        return;
       }
 
       if (status) {
         const message = error.message || 'Failed';
-        status.textContent = message.length > 22 ? message.slice(0, 21) + '…' : message;
+        status.textContent = message;
         status.title = message;
         status.classList.add('rbb-dl-error');
       }
     } finally {
       endDownloadOp();
-      button.disabled = false;
-      button.classList.remove('rbb-dl-busy');
+      choices.forEach(choice => { choice.disabled = false; });
       if (progress) progress.classList.remove('rbb-dl-progress-active');
-      setTimeout(() => {
-        if (status) { status.textContent = ''; status.title = ''; status.classList.remove('rbb-dl-error'); }
-      }, 10000);
     }
   }
 
@@ -3575,9 +3472,8 @@
         return;
       }
 
-      const button = event.target.closest('.rbb-dl-btn');
-      if (!button) return;
-      if (button.classList.contains('rbb-dl-aria2') && !event.isTrusted) return;
+      const button = event.target.closest('button[data-download-destination]');
+      if (!button || button.disabled || !event.isTrusted) return;
 
       event.preventDefault();
       event.stopPropagation();
@@ -5597,6 +5493,21 @@
       .rbb-dl-icon { font-size: 14px; }
       .rbb-dl-label { font-size: 12px; }
 
+      .rbb-download-choice { width: 100%; min-width: 0; }
+      .rbb-download-choice > summary::-webkit-details-marker { display: none; }
+      .rbb-download-choice > summary:focus-visible,
+      .rbb-download-options > button:focus-visible { outline: 2px solid #8ccdf7; outline-offset: 2px; }
+      .rbb-download-options { display: grid; gap: 6px; margin-top: 6px; }
+      .rbb-download-options > button:disabled { opacity: .55; cursor: wait; }
+      .rbb-card:not(.rbb-detail-card) .rbb-release-actions:has(.rbb-download-choice) {
+        height: auto;
+        justify-content: stretch;
+      }
+      .rbb-card:not(.rbb-detail-card) .rbb-release-rg:has(.rbb-download-choice) {
+        height: auto;
+        grid-template-columns: minmax(0, 1fr);
+      }
+
       .rbb-detail-card .rbb-dl-btn { min-height: 42px; padding: 10px 14px; gap: 8px; }
       .rbb-detail-card .rbb-dl-icon { font-size: 16px; }
       .rbb-detail-card .rbb-dl-label { font-size: 13px; }
@@ -5659,6 +5570,7 @@
       }
 
       .rbb-dl-status.rbb-dl-error { color: #ff9d9d; }
+      .rbb-release-actions > .rbb-dl-status:empty { display: none; }
 
       /* indeterminate sweep bar - a stronger "this is genuinely still working" signal than
          the status text alone, since AllDebrid unlock/caching has no real progress percentage
