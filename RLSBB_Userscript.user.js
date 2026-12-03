@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RLSBB Prism
 // @namespace    https://chatgpt.local/rlsbb-clean-v11
-// @version      2.8.26
+// @version      2.8.27
 // @description  RLSBB media-card interface with artwork modes, quality filters, post lightbox, RapidGator/AllDebrid download buttons, protected.to helpers, homepage recommendations, infinite scroll, and a site-wide magnet-link helper.
 // @author       Personal
 // @match        https://rlsbb.in/*
@@ -32,8 +32,8 @@
 // @grant        GM_info
 // @grant        GM_setClipboard
 // @run-at       document-end
-// @downloadURL  https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.26
-// @updateURL    https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.26
+// @downloadURL  https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.27
+// @updateURL    https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.27
 // ==/UserScript==
 
 (function () {
@@ -67,7 +67,7 @@
   // v2 fixes the old TV cache identity, which omitted the episode number. That made every
   // episode in one season reuse whichever display title populated the cache first (for
   // example, S02E08/S02E09 both visibly became S02E10 even though their post data was right).
-  const TMDB_CACHE_KEY = 'tmdbArtworkCache.v2';
+  const TMDB_CACHE_KEY = 'tmdbArtworkCache.v3';
   const TMDB_CACHE_MAX_AGE = 90 * 24 * 60 * 60 * 1000;
   const TMDB_MISS_MAX_AGE = 14 * 24 * 60 * 60 * 1000;
   const TMDB_POSTER_IMAGE_BASE = 'https://image.tmdb.org/t/p/w342';
@@ -895,14 +895,31 @@
       .replace(/\s+/g, ' ')
       .trim();
     if (!query) query = title.replace(/\b(19\d{2}|20\d{2})\b.*$/i, '').trim() || title;
-    return { kind: mediaKindForData(data), query, year, scope, season, episode };
+    const kind = mediaKindForData(data);
+    const imdbId = kind === 'movie' ? postImdbId(data.imdbUrl) : '';
+    return { kind, query, year, scope, season, episode, imdbId };
+  }
+
+  function postImdbId(value) {
+    try {
+      const url = new URL(value);
+      if (!['imdb.com', 'www.imdb.com', 'm.imdb.com'].includes(url.hostname)) return '';
+      return url.pathname.match(/^\/title\/(tt[0-9]{7,})(?:\/|$)/i)?.[1].toLowerCase() || '';
+    } catch {
+      return '';
+    }
+  }
+
+  function tmdbMovieTitleKey(value) {
+    return String(value || '').normalize().toLowerCase().replace(/['’]/g, '')
+      .replace(/[^\p{L}\p{M}\p{Nd}]+/gu, ' ').trim();
   }
 
   function tmdbCacheKey(data) {
     const parsed = parseMediaSearch(data);
     const mode = artworkModeForKind(parsed.kind);
     return [parsed.kind, mode, parsed.query.toLowerCase(), parsed.year || '', parsed.scope,
-      parsed.season || '', parsed.episode || ''].join('|');
+      parsed.season || '', parsed.episode || '', parsed.imdbId].join('|');
   }
 
   function getTmdbCache() {
@@ -967,38 +984,44 @@
 
   async function fetchTmdbArtwork(data, apiKey, mode) {
     const parsed = parseMediaSearch(data);
-    if (!parsed.query) return { url: '', title: '' };
+    if (!parsed.query && !parsed.imdbId) return { url: '', title: '' };
 
     const endpoint = parsed.kind === 'tv' ? 'tv' : 'movie';
-    const params = new URLSearchParams({
-      api_key: apiKey,
-      query: parsed.query,
-      include_adult: 'false'
-    });
-    if (parsed.year) params.set(endpoint === 'tv' ? 'first_air_date_year' : 'year', parsed.year);
+    const path = parsed.imdbId ? `find/${parsed.imdbId}` : `search/${endpoint}`;
+    const params = new URLSearchParams({ api_key: apiKey });
+    if (parsed.imdbId) {
+      params.set('external_source', 'imdb_id');
+    } else {
+      params.set('query', parsed.query);
+      params.set('include_adult', 'false');
+      if (parsed.year) params.set(endpoint === 'tv' ? 'first_air_date_year' : 'year', parsed.year);
+    }
 
     const response = await gmRequest({
       method: 'GET',
-      url: `https://api.themoviedb.org/3/search/${endpoint}?${params.toString()}`,
+      url: `https://api.themoviedb.org/3/${path}?${params.toString()}`,
       timeout: 15000
     });
     if (response.status < 200 || response.status >= 300) throw new Error(`TMDB HTTP ${response.status}`);
 
     const payload = JSON.parse(response.responseText || '{}');
     const wantedPath = mode === 'tmdb-poster' ? 'poster_path' : 'backdrop_path';
-    const fallbackPath = '';
-    const best = (payload.results || []).find(result => result[wantedPath]) || (fallbackPath ? (payload.results || []).find(result => result[fallbackPath]) : null);
-    if (!best) return { url: '', title: '' };
+    const results = payload.results || [];
+    let best;
+    if (endpoint === 'tv') {
+      best = results.find(result => result[wantedPath]);
+    } else {
+      const titleKey = tmdbMovieTitleKey(parsed.query);
+      const matches = parsed.imdbId ? (payload.movie_results || []) : results.filter(result =>
+        titleKey && (tmdbMovieTitleKey(result.title) === titleKey || tmdbMovieTitleKey(result.original_title) === titleKey)
+        && (!parsed.year || String(result.release_date || '').slice(0, 4) === parsed.year));
+      if (matches.length === 1) best = matches[0];
+    }
+    if (!best?.[wantedPath]) return { url: '', title: '' };
     const title = cleanText(best.title || best.name || best.original_title || best.original_name || '');
     const resultYear = String(best.release_date || best.first_air_date || '').match(/\b(19\d{2}|20\d{2})\b/)?.[1] || parsed.year || '';
-    const displayTitle = tmdbDisplayTitle(title, parsed, resultYear);
-    if (best[wantedPath]) {
-      const base = wantedPath === 'backdrop_path' ? TMDB_BACKDROP_IMAGE_BASE : TMDB_POSTER_IMAGE_BASE;
-      return { url: base + best[wantedPath], title, year: resultYear, displayTitle };
-    }
-    if (!fallbackPath) return { url: '', title, year: resultYear, displayTitle };
-    const fallbackBase = fallbackPath === 'backdrop_path' ? TMDB_BACKDROP_IMAGE_BASE : TMDB_POSTER_IMAGE_BASE;
-    return { url: best[fallbackPath] ? fallbackBase + best[fallbackPath] : '', title, year: resultYear, displayTitle };
+    const base = wantedPath === 'backdrop_path' ? TMDB_BACKDROP_IMAGE_BASE : TMDB_POSTER_IMAGE_BASE;
+    return { url: base + best[wantedPath], title, year: resultYear, displayTitle: tmdbDisplayTitle(title, parsed, resultYear) };
   }
 
   function swapArtworkImage(img, imageLink, url) {
