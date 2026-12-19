@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RLSBB Prism
 // @namespace    https://chatgpt.local/rlsbb-clean-v11
-// @version      2.8.28
+// @version      2.8.29
 // @description  RLSBB media-card interface with artwork modes, quality filters, post lightbox, RapidGator/AllDebrid download buttons, protected.to helpers, homepage recommendations, infinite scroll, and a site-wide magnet-link helper.
 // @author       Personal
 // @match        https://rlsbb.in/*
@@ -32,8 +32,8 @@
 // @grant        GM_info
 // @grant        GM_setClipboard
 // @run-at       document-end
-// @downloadURL  https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.28
-// @updateURL    https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.28
+// @downloadURL  https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.29
+// @updateURL    https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.29
 // ==/UserScript==
 
 (function () {
@@ -2834,7 +2834,7 @@
         throw error;
       }
       if (status) {
-        status.textContent = job.state === 'complete' ? (destination === 'local' ? 'Queued in Downloads ✓' : 'Queued on NAS ✓') :
+        status.textContent = job.state === 'complete' ? (destination === 'local' ? 'Queued in Downloads ✓' : (job.message || 'Queued on NAS ✓')) :
           job.state === 'working' ? 'Tray is preparing download…' : 'Accepted by RLSBB Tray';
         status.title = job.message || '';
       }
@@ -3452,6 +3452,9 @@
     const status = actions?.querySelector('[data-dl-status]');
     const progress = actions?.querySelector('[data-dl-progress]');
     const outputName = actions?.querySelector('#rbb-rg-filename')?.value.trim() || undefined;
+    const postTitle = menu.dataset.postTitle || (isRlsbbHost
+      ? button.closest('.rbb-card')?.querySelector('.rbb-card-title a[title]')?.getAttribute('title') || ''
+      : '');
     const choices = [...menu.querySelectorAll('button[data-download-destination]')];
 
     beginDownloadOp();
@@ -3461,7 +3464,7 @@
     if (progress) progress.classList.add('rbb-dl-progress-active');
 
     try {
-      await sendDownloadThroughTray(destination, menu.dataset.rgUrl, menu.dataset.rgName, outputName, status, menu.dataset.postTitle);
+      await sendDownloadThroughTray(destination, menu.dataset.rgUrl, menu.dataset.rgName, outputName, status, postTitle);
     } catch (error) {
       logError('Download button failed:', error);
 
