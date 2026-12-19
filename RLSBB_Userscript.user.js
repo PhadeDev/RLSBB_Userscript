@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RLSBB Prism
 // @namespace    https://chatgpt.local/rlsbb-clean-v11
-// @version      2.8.27
+// @version      2.8.28
 // @description  RLSBB media-card interface with artwork modes, quality filters, post lightbox, RapidGator/AllDebrid download buttons, protected.to helpers, homepage recommendations, infinite scroll, and a site-wide magnet-link helper.
 // @author       Personal
 // @match        https://rlsbb.in/*
@@ -32,8 +32,8 @@
 // @grant        GM_info
 // @grant        GM_setClipboard
 // @run-at       document-end
-// @downloadURL  https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.27
-// @updateURL    https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.27
+// @downloadURL  https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.28
+// @updateURL    https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.28
 // ==/UserScript==
 
 (function () {
@@ -740,11 +740,11 @@
     const otherReleases = data.releases.filter(r => r !== bestRelease);
 
     const bestRow = bestRelease
-      ? makeReleaseRow(bestRelease, true, detail)
+      ? makeReleaseRow(bestRelease, true, detail, data.title)
       : `<p class="rbb-muted">No RapidGator versions found.</p>`;
 
     const allRows = otherReleases.length
-      ? otherReleases.map(release => makeReleaseRow(release, false, detail)).join('')
+      ? otherReleases.map(release => makeReleaseRow(release, false, detail, data.title)).join('')
       : '';
 
     // Feed-grid cards stay to a single "best" release row -- switching quality is a click
@@ -1145,9 +1145,9 @@
     grid.appendChild(card);
   }
 
-  function downloadDestinationMenu(url, releaseName) {
+  function downloadDestinationMenu(url, releaseName, postTitle = '') {
     return `
-      <details class="rbb-download-choice" data-rg-url="${escAttr(url)}" data-rg-name="${escAttr(releaseName)}">
+      <details class="rbb-download-choice" data-rg-url="${escAttr(url)}" data-rg-name="${escAttr(releaseName)}" data-post-title="${escAttr(postTitle)}">
         <summary class="rbb-dl-btn rbb-dl-aria2">
           <span class="rbb-dl-label">Download</span><span aria-hidden="true">&#9662;</span>
         </summary>
@@ -1159,7 +1159,7 @@
     `;
   }
 
-  function makeReleaseRow(release, isBest, detailMode = false) {
+  function makeReleaseRow(release, isBest, detailMode = false, postTitle = '') {
     const primaryQuality = release.primaryQuality || 'Release';
 
     const chips = release.badges
@@ -1185,7 +1185,7 @@
         </a>
       `;
     } else {
-      downloadButtons = downloadDestinationMenu(primaryRgLink.href, release.name);
+      downloadButtons = downloadDestinationMenu(primaryRgLink.href, release.name, postTitle);
     }
 
     // Feed cards only have room for a couple of icons; the detail view (post page/lightbox)
@@ -2812,9 +2812,12 @@
     return data;
   }
 
-  async function sendDownloadThroughTray(destination, url, releaseName, outputName, status) {
+  async function sendDownloadThroughTray(destination, url, releaseName, outputName, status, postTitle = '') {
     if (status) status.textContent = 'Sending to RLSBB Tray…';
-    const accepted = await requestPrismHandoff(destination, 'POST', '', { url, release_name: releaseName, output_name: outputName });
+    const accepted = await requestPrismHandoff(destination, 'POST', '', {
+      url, release_name: releaseName, output_name: outputName,
+      post_title: destination === 'nas' && postTitle ? postTitle : undefined
+    });
     if (!/^[0-9a-f]{32}$/i.test(accepted.job_id || '')) {
       throw new Error('RLSBB Tray did not return a job ID. Check the selected aria2 queue before retrying.');
     }
@@ -3458,7 +3461,7 @@
     if (progress) progress.classList.add('rbb-dl-progress-active');
 
     try {
-      await sendDownloadThroughTray(destination, menu.dataset.rgUrl, menu.dataset.rgName, outputName, status);
+      await sendDownloadThroughTray(destination, menu.dataset.rgUrl, menu.dataset.rgName, outputName, status, menu.dataset.postTitle);
     } catch (error) {
       logError('Download button failed:', error);
 
