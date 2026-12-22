@@ -102,6 +102,34 @@ test('an explicitly named protected release still supplies its manual link', () 
   assert.equal(releases[0].rgLinks[0].isProtected, true);
 });
 
+test('NAS gets the original IMDb ID alongside a yearless post title', async () => {
+  const sent = [];
+  const requestContext = vm.createContext({
+    URL, Date,
+    requestPrismHandoff: async (_destination, method, _path, payload) => {
+      if (method === 'POST') {
+        sent.push(payload);
+        return { job_id: 'a'.repeat(32) };
+      }
+      return { state: 'complete' };
+    }
+  });
+  for (const name of ['postImdbId', 'sendDownloadThroughTray']) {
+    const start = source.indexOf(`function ${name}(`);
+    const end = source.indexOf('\n  }', start);
+    const asyncPrefix = name === 'sendDownloadThroughTray' ? 'async ' : '';
+    vm.runInContext(asyncPrefix + source.slice(start, end + 4), requestContext);
+  }
+  const imdb = requestContext.postImdbId('https://www.imdb.com/title/tt0180691/');
+  assert.equal(imdb, 'tt0180691');
+  const url = 'https://rapidgator.net/file/fixture/F.C.1080p.mkv.html';
+  await requestContext.sendDownloadThroughTray('nas', url, 'Father.Christmas.1080p', undefined, {}, 'Father Christmas 1080p', imdb);
+  await requestContext.sendDownloadThroughTray('local', url, 'Father.Christmas.1080p', undefined, {}, 'Father Christmas 1080p', imdb);
+  assert.equal(sent[0].post_title, 'Father Christmas 1080p');
+  assert.equal(sent[0].post_imdb_id, 'tt0180691');
+  assert.equal(sent[1].post_imdb_id, undefined);
+});
+
 if (process.env.PRISM_ARTICLE_PARAGRAPHS) {
   test('the current RLSBB article resolves the three advertised releases', () => {
     const markup = JSON.parse(fs.readFileSync(process.env.PRISM_ARTICLE_PARAGRAPHS, 'utf8'));
