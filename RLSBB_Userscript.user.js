@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RLSBB Prism
 // @namespace    https://chatgpt.local/rlsbb-clean-v11
-// @version      2.8.29
+// @version      2.8.30
 // @description  RLSBB media-card interface with artwork modes, quality filters, post lightbox, RapidGator/AllDebrid download buttons, protected.to helpers, homepage recommendations, infinite scroll, and a site-wide magnet-link helper.
 // @author       Personal
 // @match        https://rlsbb.in/*
@@ -32,8 +32,8 @@
 // @grant        GM_info
 // @grant        GM_setClipboard
 // @run-at       document-end
-// @downloadURL  https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.29
-// @updateURL    https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.29
+// @downloadURL  https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.30
+// @updateURL    https://raw.githubusercontent.com/PhadeDev/RLSBB_Userscript/main/RLSBB_Userscript.user.js?v=2.8.30
 // ==/UserScript==
 
 (function () {
@@ -1348,10 +1348,11 @@
 
     let score = 0;
 
-    const is4k = /4k|2160p|uhd/.test(text);
-    const is1080 = /1080p/.test(text);
-    const is720 = /720p/.test(text);
-    const is480 = /480p/.test(text);
+    const quality = release.primaryQuality;
+    const is4k = quality === '4K';
+    const is1080 = quality === '1080p';
+    const is720 = quality === '720p';
+    const is480 = quality === '480p';
     const isHdr = /\bhdr\b/.test(text);
     const isDv = /\bdv\b|dolby vision/.test(text);
     const isX265 = /x265|h265|hevc/.test(text);
@@ -1637,11 +1638,19 @@
         if (!rgAnchors.length) continue;
         paragraphHasRgLink = true;
 
-        let releaseName = segment.name || deriveReleaseName(segment.text);
+        // A download row starts with a quality label and then host names. Carry over
+        // the release header before interpreting that text as a release name.
+        const downloadRow = /^Download\b/i.test(segment.text);
+        let releaseName = segment.name || (downloadRow ? pendingReleaseName : deriveReleaseName(segment.text));
         releaseName = cleanReleaseName(releaseName);
 
         if ((!releaseName || /nitroflare|download|single file|rapidgator backup/i.test(releaseName)) && pendingReleaseName) {
           releaseName = pendingReleaseName;
+        }
+
+        if (downloadRow && !releaseName && !/^Download Single File RAR\b/i.test(segment.text)) {
+          const filenames = new Set(rgAnchors.map(a => rapidGatorReleaseFilename(a.href)).filter(Boolean));
+          if (filenames.size === 1) releaseName = [...filenames][0];
         }
 
         if (!releaseName || /nitroflare|download|single file|rapidgator backup/i.test(releaseName)) {
@@ -1657,11 +1666,17 @@
           size: segmentInfo.size || pendingReleaseInfo?.size || ''
         };
 
-        const badges = detectBadges(`${releaseName} ${segment.text}`);
+        const releaseQuality = getPrimaryQuality([], releaseName);
+        const detectedBadges = detectBadges(`${releaseName} ${segment.text}`);
+        const badges = releaseQuality === 'Release' ? detectedBadges :
+          [releaseQuality, ...detectedBadges.filter(badge => !isQualityBadge(badge))];
         const tokens = badgesToTokens(badges, `${releaseName} ${segment.text}`);
         const primaryQuality = getPrimaryQuality(badges, releaseName);
 
-        const rgLinks = rgAnchors.map(a => ({
+        const rgLinks = rgAnchors.filter(a => {
+          const linkQuality = getPrimaryQuality([], rapidGatorReleaseFilename(a.href));
+          return primaryQuality === 'Release' || linkQuality === 'Release' || linkQuality === primaryQuality;
+        }).map(a => ({
           href: abs(a.href),
           label: cleanText(a.textContent) || 'RapidGator',
           className: a.className || 'host-rapidgator',
@@ -1671,6 +1686,7 @@
           // in a new tab" action instead of the automated unlock buttons.
           isProtected: /protected\.to/i.test(a.href)
         }));
+        if (!rgLinks.length) continue;
 
         const extraLinks = dedupeLinks([
           ...pendingExtraLinks,
@@ -1810,6 +1826,19 @@
       .replace(/^Download\s+\w+:/i, '')
       .replace(/\b(?:NiTROFLARE|NITROFLARE|RAPIDGATOR|RAPiDGATOR).*$/i, '')
       .trim();
+  }
+
+  function rapidGatorReleaseFilename(href) {
+    try {
+      const url = new URL(href);
+      if (!['rapidgator.net', 'www.rapidgator.net'].includes(url.hostname)) return '';
+      const filename = url.pathname.match(/^\/(?:file|download)\/[^/]+\/([^/]+)\/?$/i)?.[1];
+      if (!filename) return '';
+      const decoded = decodeURIComponent(filename).replace(/\.html?$/i, '');
+      return /\.(?:mkv|mp4|avi|m4v|mov|wmv|m2ts|ts|rar|zip|7z)$/i.test(decoded) ? decoded : '';
+    } catch {
+      return '';
+    }
   }
 
   function cleanReleaseName(name) {
